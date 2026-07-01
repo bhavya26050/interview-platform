@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 
@@ -21,17 +21,35 @@ const TYPE_META: Record<string, { icon: string; label: string; color: string }> 
   hr: { icon: '🤝', label: 'HR / Culture', color: 'text-emerald-400' },
 };
 
+function getStoredUser() {
+  if (typeof window === 'undefined') return null;
+
+  return localStorage.getItem('user');
+}
+
+function subscribeToStorage(onStoreChange: () => void) {
+  window.addEventListener('storage', onStoreChange);
+  return () => window.removeEventListener('storage', onStoreChange);
+}
+
 export default function DashboardPage() {
   const router = useRouter();
   const [sessions, setSessions] = useState<Session[]>([]);
-  const [user, setUser] = useState<{ name: string; jobRole: string } | null>(null);
+  const userData = useSyncExternalStore(subscribeToStorage, getStoredUser, () => null);
+  const user = useMemo(() => {
+    if (!userData) return null;
+
+    try {
+      return JSON.parse(userData) as { name: string; jobRole: string };
+    } catch {
+      return null;
+    }
+  }, [userData]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     const token = localStorage.getItem('token');
-    const userData = localStorage.getItem('user');
     if (!token) { router.push('/auth/login'); return; }
-    if (userData) setUser(JSON.parse(userData));
 
     fetch('/api/sessions', { headers: { Authorization: `Bearer ${token}` } })
       .then(r => r.json())

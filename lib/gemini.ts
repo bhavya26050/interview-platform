@@ -1,69 +1,66 @@
 import { GoogleGenerativeAI } from '@google/generative-ai';
 
 let cachedGenAI: GoogleGenerativeAI | null = null;
+let geminiUnavailableUntil = 0;
+let geminiUnavailableReason: string | null = null;
+
+const GEMINI_COOLDOWN_MS = 15 * 60 * 1000;
+const PRIMARY_MODEL = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
 
 function getGenAI(): GoogleGenerativeAI {
   if (cachedGenAI) return cachedGenAI;
-  const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
-  if (!GEMINI_API_KEY) {
-    throw new Error('GEMINI_API_KEY environment variable is not set');
-  }
-  cachedGenAI = new GoogleGenerativeAI(GEMINI_API_KEY);
+  const key = process.env.GEMINI_API_KEY;
+  if (!key) throw new Error('GEMINI_API_KEY is not set');
+  cachedGenAI = new GoogleGenerativeAI(key);
   return cachedGenAI;
 }
 
-// Try multiple models in order of preference (free tier compatible)
-const MODEL_FALLBACKS = [
-  'gemini-2.0-flash',
-  'gemini-1.5-flash',
-  'gemini-1.5-flash-8b',
-  'gemini-pro',
-];
+function markGeminiUnavailable(reason: string) {
+  geminiUnavailableReason = reason;
+  geminiUnavailableUntil = Date.now() + GEMINI_COOLDOWN_MS;
+}
 
-export async function generateResponse(prompt: string): Promise<string> {
-  const genAI = getGenAI();
-  let lastError: Error | null = null;
-
-  for (const modelName of MODEL_FALLBACKS) {
-    try {
-      const model = genAI.getGenerativeModel({
-        model: modelName,
-        generationConfig: {
-          temperature: 0.85,
-          topP: 0.95,
-          maxOutputTokens: 600,
-        },
-      });
-
-      const result = await model.generateContent(prompt);
-      const response = await result.response;
-      const text = response.text().trim();
-      if (text) return text;
-    } catch (error: unknown) {
-      lastError = error instanceof Error ? error : new Error(String(error));
-      const msg = lastError.message.toLowerCase();
-
-      // Rate limit — return graceful fallback immediately
-      if (msg.includes('429') || msg.includes('quota')) {
-        return "I appreciate your response. Could you please elaborate a bit more on that point?";
-      }
-
-      // Model not found — try next fallback
-      if (msg.includes('not found') || msg.includes('404') || msg.includes('invalid')) {
-        continue;
-      }
-
-      // Auth error — key is invalid
-      if (msg.includes('api key') || msg.includes('401') || msg.includes('403')) {
-        throw new Error(`Invalid Gemini API key. Please check your GEMINI_API_KEY environment variable. Details: ${lastError.message}`);
-      }
-
-      // Other errors — try next model
-      continue;
-    }
+function getUnavailableError(): Error | null {
+  if (!geminiUnavailableReason) return null;
+  if (Date.now() >= geminiUnavailableUntil) {
+    geminiUnavailableReason = null;
+    geminiUnavailableUntil = 0;
+    return null;
   }
 
-  // All models failed — return a graceful interview fallback
-  console.error('All Gemini models failed:', lastError);
-  return "That's an interesting point. Could you walk me through your thinking on that in more detail?";
+  return new Error(geminiUnavailableReason);
+}
+
+async function callWithRetry(prompt: string): Promise<string> {
+  const unavailable = getUnavailableError();
+  if (unavailable) throw unavailable;
+
+  try {
+    const model = getGenAI().getGenerativeModel({
+      model: PRIMARY_MODEL,
+      generationConfig: { temperature: 0.85, topP: 0.95, maxOutputTokens: 700 },
+    });
+    const result = await model.generateContent(prompt);
+    const text = result.response.text().trim();
+    if (text) return text;
+    throw new Error('Gemini returned an empty response.');
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message.toLowerCase() : '';
+
+    if (msg.includes('429') || msg.includes('quota') || msg.includes('resource_exhausted')) {
+      markGeminiUnavailable('Gemini quota is temporarily exhausted. Please try again later.');
+      throw new Error('Gemini quota is temporarily exhausted. Please try again later.');
+    }
+
+    if (msg.includes('api_key') || msg.includes('401') || msg.includes('403') || msg.includes('invalid')) {
+      markGeminiUnavailable('Gemini auth failed. Check your GEMINI_API_KEY.');
+      throw new Error(`Gemini auth failed. Check your GEMINI_API_KEY. Details: ${err instanceof Error ? err.message : err}`);
+    }
+
+    throw err instanceof Error ? err : new Error('Gemini request failed.');
+  }
+}
+
+export async function generateResponse(prompt: string): Promise<string> {
+  return callWithRetry(prompt);
 }

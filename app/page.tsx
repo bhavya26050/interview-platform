@@ -1,11 +1,7 @@
 'use client';
 import Link from 'next/link';
-import { useEffect, useState } from 'react';
 
 export default function LandingPage() {
-  const [mounted, setMounted] = useState(false);
-  useEffect(() => setMounted(true), []);
-
   const features = [
     { icon: '🎙️', title: 'Real Voice Conversations', desc: 'Speak naturally. The AI listens, understands, and responds to exactly what you said.' },
     { icon: '🧠', title: 'Adaptive Intelligence', desc: 'Weak answer? Expect a follow-up. Strong answer? The difficulty increases. Never scripted.' },
@@ -48,7 +44,7 @@ export default function LandingPage() {
 
         {/* Hero content */}
         <div className="relative z-10 flex-1 flex flex-col items-center justify-center text-center px-6 py-20">
-          <div className={`transition-all duration-700 ${mounted ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-4'}`}>
+          <div className="transition-all duration-700 opacity-100 translate-y-0">
             <div className="inline-flex items-center gap-2 glass px-4 py-2 rounded-full text-sm text-indigo-300 mb-8 glow-border">
               <span className="w-2 h-2 bg-emerald-400 rounded-full animate-pulse" />
               100% Free · No Credit Card Required
@@ -79,7 +75,7 @@ export default function LandingPage() {
           </div>
 
           {/* Voice visualization preview */}
-          <div className={`mt-16 transition-all duration-700 delay-200 ${mounted ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-8'}`}>
+          <div className="mt-16 transition-all duration-700 delay-200 opacity-100 translate-y-0">
             <div className="glass glow-border rounded-3xl p-8 max-w-md mx-auto">
               <div className="flex items-center gap-3 mb-4">
                 <div className="w-10 h-10 rounded-full gradient-bg flex items-center justify-center text-sm font-bold">AI</div>

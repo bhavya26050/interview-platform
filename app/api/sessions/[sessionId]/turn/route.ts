@@ -27,13 +27,16 @@ export async function POST(
     // Load session
     const session = await Session.findOne({ _id: sessionId, userId: payload.userId });
     if (!session) return NextResponse.json({ error: 'Session not found' }, { status: 404 });
-    if (session.status !== 'active') return NextResponse.json({ error: 'Session already ended' }, { status: 400 });
+    if (session.status !== 'active') {
+      return NextResponse.json({ error: 'Session already ended' }, { status: 400 });
+    }
 
-    // Get engine state
     const engineState = session.engineState as InterviewState;
-    if (!engineState) return NextResponse.json({ error: 'Engine state not found' }, { status: 500 });
+    if (!engineState) {
+      return NextResponse.json({ error: 'Engine state not found' }, { status: 500 });
+    }
 
-    // Run one turn of the interview engine
+    // Run one turn — this now makes exactly 1 Gemini call
     const result = await runInterviewTurn(engineState, userMessage.trim());
 
     // Persist updated engine state
@@ -69,6 +72,15 @@ export async function POST(
     });
   } catch (error) {
     console.error('Turn processing error:', error);
+    const errMsg = error instanceof Error ? error.message : 'Unknown error';
+
+    // Return specific Gemini errors to the client
+    if (errMsg.includes('auth') || errMsg.includes('API key')) {
+      return NextResponse.json({ error: 'AI service authentication failed. Check API key.' }, { status: 502 });
+    }
+    if (errMsg.includes('quota') || errMsg.includes('exhausted')) {
+      return NextResponse.json({ error: 'AI service quota exceeded. Please wait a moment and try again.' }, { status: 429 });
+    }
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
   }
 }

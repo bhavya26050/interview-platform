@@ -13,10 +13,36 @@ interface Turn {
   ts: string;
 }
 
+interface ActiveSession {
+  sessionId: string;
+  openingMessage: string;
+}
+
+function getStoredSession(): ActiveSession | null {
+  if (typeof window === 'undefined') return null;
+
+  const sessionData = localStorage.getItem('activeSession');
+  if (!sessionData) return null;
+
+  try {
+    const parsed = JSON.parse(sessionData) as Partial<ActiveSession>;
+    if (typeof parsed.sessionId === 'string' && typeof parsed.openingMessage === 'string') {
+      return { sessionId: parsed.sessionId, openingMessage: parsed.openingMessage };
+    }
+  } catch {
+    return null;
+  }
+
+  return null;
+}
+
 export default function InterviewPage() {
   const router = useRouter();
   const [status, setStatus] = useState<VoiceStatus>('idle');
-  const [turns, setTurns] = useState<Turn[]>([]);
+  const [sessionData] = useState<ActiveSession | null>(() => getStoredSession());
+  const [turns, setTurns] = useState<Turn[]>(() => (
+    sessionData ? [{ role: 'ai', content: sessionData.openingMessage, ts: new Date().toISOString() }] : []
+  ));
   const [liveText, setLiveText] = useState('');
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [isComplete, setIsComplete] = useState(false);
@@ -30,6 +56,7 @@ export default function InterviewPage() {
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const transcriptEndRef = useRef<HTMLDivElement>(null);
   const startListeningRef = useRef<() => void>(() => {});
+  const stopListeningRef = useRef<() => void>(() => {});
 
   const { speak, stop: stopSpeaking, isSpeaking } = useSpeechSynthesis();
 
@@ -79,58 +106,42 @@ export default function InterviewPage() {
     } catch (err) {
       console.error('Turn error:', err);
       const errMsg = err instanceof Error ? err.message : 'Unknown error';
-      setError(errMsg.includes('Invalid Gemini') ? '⚠️ AI service unavailable — check API key' : 'Connection issue. Tap retry.');
+      setError(errMsg.includes('quota') ? '⏳ AI is busy — tap retry in a moment' : `Error: ${errMsg}`);
       setStatus('error');
       processingRef.current = false;
     }
   }, [speak]);
 
-  // Pass a stable ref-based callback — the hook uses onResultRef internally
   const onSpeechResult = useCallback((finalText: string) => {
     setLiveText(finalText);
-    // stopListening called inside hook after final result
     processUserMessage(finalText);
   }, [processUserMessage]);
 
-  const { isListening, transcript, startListening, stopListening, supported } = useSpeechRecognition(onSpeechResult);
+  const { transcript, startListening, stopListening, supported } = useSpeechRecognition(onSpeechResult);
 
-  // Keep startListening accessible in callbacks
   useEffect(() => {
     startListeningRef.current = startListening;
-  }, [startListening]);
+    stopListeningRef.current = stopListening;
+  }, [startListening, stopListening]);
 
-  // Update live transcript display
-  useEffect(() => {
-    if (isListening && transcript) setLiveText(transcript);
-  }, [transcript, isListening]);
+  const displayedLiveText = status === 'listening' && transcript ? transcript : liveText;
 
   // Auto-scroll transcript
   useEffect(() => {
     transcriptEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [turns, liveText]);
+  }, [turns, displayedLiveText]);
 
   // Initialize session from localStorage
   useEffect(() => {
     const storedToken = localStorage.getItem('token');
-    const sessionData = localStorage.getItem('activeSession');
 
     if (!storedToken || !sessionData) {
       router.push('/setup');
       return;
     }
 
-    let parsed: { sessionId: string; openingMessage: string };
-    try {
-      parsed = JSON.parse(sessionData);
-    } catch {
-      router.push('/setup');
-      return;
-    }
-
     tokenRef.current = storedToken;
-    sessionIdRef.current = parsed.sessionId;
-
-    setTurns([{ role: 'ai', content: parsed.openingMessage, ts: new Date().toISOString() }]);
+    sessionIdRef.current = sessionData.sessionId;
 
     // Start timer
     timerRef.current = setInterval(() => setElapsedSeconds(s => s + 1), 1000);
@@ -138,7 +149,7 @@ export default function InterviewPage() {
     // Small delay for browser to initialize speech APIs
     const timer = setTimeout(() => {
       setStatus('ai-speaking');
-      speak(parsed.openingMessage, () => {
+      speak(sessionData.openingMessage, () => {
         setStatus('listening');
         startListeningRef.current();
       });
@@ -290,9 +301,9 @@ export default function InterviewPage() {
                 🎙️
               </div>
               <div className="text-emerald-400 text-xs font-medium">Speak now</div>
-              {liveText && (
+              {displayedLiveText && (
                 <div className="text-white/40 text-xs text-center max-w-[180px] italic line-clamp-2">
-                  &ldquo;{liveText}&rdquo;
+                  &ldquo;{displayedLiveText}&rdquo;
                 </div>
               )}
             </div>
@@ -342,13 +353,13 @@ export default function InterviewPage() {
             ))}
 
             {/* Live transcript indicator */}
-            {liveText && status === 'listening' && (
+            {displayedLiveText && status === 'listening' && (
               <div className="flex gap-3 flex-row-reverse animate-fade-in">
                 <div className="w-8 h-8 rounded-full flex-shrink-0 flex items-center justify-center text-xs font-bold bg-emerald-500/30 border border-emerald-500/50">
                   You
                 </div>
                 <div className="max-w-[75%] px-4 py-3 rounded-2xl text-sm leading-relaxed bg-indigo-600/10 border border-indigo-500/15 text-white/50 italic rounded-tr-none">
-                  {liveText}...
+                  {displayedLiveText}...
                 </div>
               </div>
             )}

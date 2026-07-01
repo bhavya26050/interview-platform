@@ -4,14 +4,111 @@ import {
   ConversationTurn, AnswerScore
 } from './types';
 
-// ─── Helper: format conversation history for prompt ────────────────────────
-function formatHistory(history: ConversationTurn[]): string {
-  return history.slice(-10).map(t =>
+// ─── Helper: format recent conversation for prompt ───────────────────────────
+function formatHistory(history: ConversationTurn[], limit = 8): string {
+  return history.slice(-limit).map(t =>
     `${t.role === 'ai' ? 'Interviewer' : 'Candidate'}: ${t.content}`
   ).join('\n');
 }
 
-// ─── NODE 1: Intro ──────────────────────────────────────────────────────────
+// ─── SINGLE COMBINED TURN NODE ───────────────────────────────────────────────
+// This combines evaluation + response into ONE Gemini call to stay within free tier limits.
+export async function combinedTurnNode(
+  state: InterviewState,
+  candidateAnswer: string
+): Promise<{
+  aiResponse: string;
+  score: number;
+  notes: string;
+  shouldClose: boolean;
+  shouldFollowUp: boolean;
+}> {
+  const persona = PERSONAS[state.interviewType];
+  const topics = TOPICS[state.interviewType];
+  const history = formatHistory(state.conversationHistory);
+  const questionsCount = state.questionsAsked.length;
+  const nextTopic = topics[Math.min(state.currentTopicIndex, topics.length - 1)];
+  const elapsed = (Date.now() - new Date(state.startedAt).getTime()) / 60000;
+  const shouldCloseFlag = questionsCount >= 7 || elapsed >= 28;
+  const coveredTopics = state.topicsCovered.join(', ') || 'none yet';
+
+  const prompt = `You are ${persona.name}, an expert ${state.interviewType} interviewer. Style: ${persona.style}
+
+Candidate: ${state.candidateName} | Role: ${state.jobRole} | Level: ${state.experienceLevel}
+Interview type: ${state.interviewType}
+Questions asked so far: ${questionsCount}
+Topics covered: ${coveredTopics}
+Next topic to explore: ${nextTopic}
+Time elapsed: ~${Math.round(elapsed)} minutes
+
+Recent conversation:
+${history}
+
+Candidate just answered: "${candidateAnswer}"
+
+${shouldCloseFlag
+    ? `This is the final response. The interview is wrapping up after ${questionsCount} questions.`
+    : state.followUpCount >= 2
+      ? `Move to the next topic now.`
+      : ''
+  }
+
+Your task:
+1. Internally evaluate their answer (score 1-5):
+   1=Very weak/vague, 2=Weak/no examples, 3=Adequate, 4=Strong+specific, 5=Excellent+insightful
+2. Decide what to do next:
+   - If score <= 2 AND follow-up count is ${state.followUpCount} (max 2 follow-ups): ask ONE specific follow-up
+   - If the interview should close (${shouldCloseFlag}): give a warm closing statement
+   - Otherwise: transition naturally to the next topic: "${nextTopic}"
+
+Rules for your response:
+- Sound completely natural and conversational, like a real human interviewer
+- Do NOT say "Great answer!", "Excellent!", or give compliments about their answer quality
+- Do NOT use bullet points or lists
+- Ask exactly ONE question (unless closing)
+- Keep it to 2-3 sentences max
+- This will be spoken aloud via text-to-speech
+
+Return ONLY a JSON object with this exact structure:
+{
+  "score": <1-5>,
+  "notes": "<10 word note on answer quality>",
+  "shouldFollowUp": <true if score<=2 and follow-up count<2 and not closing>,
+  "shouldClose": <${shouldCloseFlag}>,
+  "aiResponse": "<your natural interviewer response>"
+}`;
+
+  try {
+    const raw = await generateResponse(prompt);
+    // Extract JSON - handle markdown code blocks too
+    const jsonMatch = raw.match(/\{[\s\S]*\}/);
+    if (jsonMatch) {
+      const parsed = JSON.parse(jsonMatch[0]);
+      return {
+        aiResponse: parsed.aiResponse || '',
+        score: Math.min(5, Math.max(1, Number(parsed.score) || 3)),
+        notes: parsed.notes || 'Answer evaluated',
+        shouldClose: Boolean(parsed.shouldClose) || shouldCloseFlag,
+        shouldFollowUp: Boolean(parsed.shouldFollowUp) && !shouldCloseFlag,
+      };
+    }
+  } catch (err) {
+    console.error('combinedTurnNode parse error:', err);
+  }
+
+  // Hard fallback — should rarely happen since gemini.ts now throws on failure
+  return {
+    aiResponse: "Let's move on. " + (shouldCloseFlag
+      ? `Thank you so much for your time, ${state.candidateName}. It was a great conversation. Your feedback report will be ready shortly.`
+      : `Tell me about ${nextTopic}.`),
+    score: 3,
+    notes: 'Fallback evaluation',
+    shouldClose: shouldCloseFlag,
+    shouldFollowUp: false,
+  };
+}
+
+// ─── NODE: Intro (called once at session start) ──────────────────────────────
 export async function introNode(state: InterviewState): Promise<string> {
   const persona = PERSONAS[state.interviewType];
   const interviewLabel = {
@@ -21,150 +118,22 @@ export async function introNode(state: InterviewState): Promise<string> {
     hr: 'HR & Culture Fit Interview',
   }[state.interviewType];
 
-  const prompt = `You are ${persona.name}, an expert AI interviewer. Your style: ${persona.style}
+  const prompt = `You are ${persona.name}, an expert AI interviewer. Style: ${persona.style}
 
 You are starting a ${interviewLabel} with ${state.candidateName}, a ${state.experienceLevel}-level candidate applying for a ${state.jobRole} role.
 
-Generate a warm, natural opening statement that:
+Generate a warm, natural opening that:
 1. Introduces yourself by name (${persona.name})
-2. Briefly explains this will be a ${interviewLabel}
-3. Sets expectations (conversational, ~20-30 minutes, feel free to think aloud)
-4. Ends with an easy opening question to break the ice and transition into the interview
+2. Mentions this is a ${interviewLabel}
+3. Sets a relaxed tone (conversational, ~20-30 min, think aloud)
+4. Ends with a simple icebreaker question to get started
 
-Keep it to 3-4 sentences total. Sound human, not robotic. Do NOT use bullet points or lists. This will be spoken aloud.`;
-
-  return generateResponse(prompt);
-}
-
-// ─── NODE 2: Evaluate Answer ────────────────────────────────────────────────
-export async function evaluateAnswerNode(
-  state: InterviewState,
-  candidateAnswer: string
-): Promise<{ score: number; notes: string; reasoning: string }> {
-  const lastAiMessage = state.conversationHistory
-    .filter(t => t.role === 'ai')
-    .slice(-1)[0]?.content || 'Opening question';
-
-  const prompt = `You are evaluating a candidate's interview answer. Be an expert but fair evaluator.
-
-Interview type: ${state.interviewType}
-Candidate role: ${state.jobRole} (${state.experienceLevel} level)
-
-Question asked: "${lastAiMessage}"
-Candidate's answer: "${candidateAnswer}"
-
-Evaluate this answer on a scale of 1-5:
-1 = Very weak: vague, no specifics, completely off-track, or extremely brief (< 20 words)
-2 = Weak: some relevant content but missing key details, no specific examples
-3 = Adequate: covers the basics but lacks depth or specific examples
-4 = Strong: good specifics, clear structure, demonstrates real experience
-5 = Excellent: exceptional depth, great examples, shows strong self-awareness
-
-Return ONLY a JSON object with these exact fields:
-{
-  "score": <number 1-5>,
-  "notes": "<10-20 word note about what was good or missing>",
-  "reasoning": "<1 sentence explaining the score>"
-}`;
-
-  try {
-    const raw = await generateResponse(prompt);
-    const jsonMatch = raw.match(/\{[\s\S]*\}/);
-    if (jsonMatch) {
-      return JSON.parse(jsonMatch[0]);
-    }
-  } catch {
-    // fallback
-  }
-  return { score: 3, notes: 'Answer evaluated', reasoning: 'Proceeding with interview' };
-}
-
-// ─── NODE 3: Generate Follow-Up ─────────────────────────────────────────────
-export async function followUpNode(
-  state: InterviewState,
-  candidateAnswer: string,
-  evaluationNotes: string
-): Promise<string> {
-  const persona = PERSONAS[state.interviewType];
-  const history = formatHistory(state.conversationHistory);
-
-  const prompt = `You are ${persona.name}, an expert ${state.interviewType} interviewer. Style: ${persona.style}
-
-Conversation so far:
-${history}
-
-Candidate just said: "${candidateAnswer}"
-Your evaluation: ${evaluationNotes}
-
-This answer needs a follow-up because it was vague, incomplete, or interesting enough to dig deeper.
-Generate ONE sharp, specific follow-up question that:
-- References something specific from their answer (don't be generic)
-- Asks for more concrete details, impact, or reflection
-- Sounds natural and conversational
-- Is a single sentence ending in "?"
-
-Do NOT use phrases like "Great answer" or "That's interesting". Jump straight to the question.
-This will be spoken aloud, so no bullet points or formatting.`;
+Keep it to 3-4 sentences. Sound like a real person, not a script. No bullet points. This will be spoken aloud.`;
 
   return generateResponse(prompt);
 }
 
-// ─── NODE 4: Generate Next Question ─────────────────────────────────────────
-export async function generateQuestionNode(state: InterviewState): Promise<string> {
-  const persona = PERSONAS[state.interviewType];
-  const topics = TOPICS[state.interviewType];
-  const nextTopic = topics[state.currentTopicIndex] || topics[topics.length - 1];
-  const history = formatHistory(state.conversationHistory);
-  const coveredTopics = state.topicsCovered.join(', ') || 'none yet';
-
-  const prompt = `You are ${persona.name}, conducting a ${state.interviewType} interview. Style: ${persona.style}
-
-Candidate: ${state.candidateName}, ${state.experienceLevel} level, role: ${state.jobRole}
-Topics covered so far: ${coveredTopics}
-Next topic to explore: ${nextTopic}
-
-Recent conversation:
-${history}
-
-Generate ONE natural, conversational question about: ${nextTopic}
-
-Rules:
-- Make it feel like a natural transition from the conversation, not an abrupt jump
-- Tailor difficulty to ${state.experienceLevel} level
-- For ${state.interviewType} interviews, use the right framing
-- Ask exactly ONE question, in one or two sentences
-- No preamble like "My next question is..."
-- This will be spoken aloud
-
-If this is question ${state.questionsAsked.length + 1} and there have been many questions, 
-make it a deeper dive on a topic already mentioned rather than a brand new topic.`;
-
-  return generateResponse(prompt);
-}
-
-// ─── NODE 5: Closing ─────────────────────────────────────────────────────────
-export async function closingNode(state: InterviewState): Promise<string> {
-  const persona = PERSONAS[state.interviewType];
-  const questionCount = state.questionsAsked.length;
-  const topics = state.topicsCovered.slice(0, 3).join(', ');
-
-  const prompt = `You are ${persona.name}, wrapping up a ${state.interviewType} interview.
-
-The interview covered ${questionCount} questions including topics like: ${topics}
-Candidate: ${state.candidateName}
-
-Generate a natural, warm closing statement that:
-1. Thanks the candidate genuinely
-2. Briefly mentions what was covered
-3. Mentions they'll receive detailed feedback
-4. Ends the conversation naturally
-
-2-3 sentences maximum. Conversational tone. This will be spoken aloud.`;
-
-  return generateResponse(prompt);
-}
-
-// ─── NODE 6: Generate Feedback Report ────────────────────────────────────────
+// ─── NODE: Feedback (called once at session end) ─────────────────────────────
 export async function feedbackNode(state: InterviewState): Promise<{
   overallScore: number;
   categoryScores: { communication: number; depth: number; structure: number; selfAwareness: number };
@@ -182,53 +151,43 @@ export async function feedbackNode(state: InterviewState): Promise<{
     ? state.answerScores.reduce((sum, s) => sum + s.score, 0) / state.answerScores.length
     : 3;
 
-  const scoreHistory = state.answerScores.map(s =>
-    `Q: "${s.question.slice(0, 60)}..." | Score: ${s.score}/5 | Notes: ${s.notes}`
-  ).join('\n');
-
-  const prompt = `You are an expert interview assessor. Analyze this ${state.interviewType} interview transcript and generate a detailed feedback report.
+  const prompt = `You are an expert interview coach. Analyze this ${state.interviewType} interview transcript and give detailed, honest, specific feedback.
 
 Candidate: ${state.candidateName} | Role: ${state.jobRole} | Level: ${state.experienceLevel}
-Interview type: ${state.interviewType}
+Average answer score: ${avgScore.toFixed(1)}/5
 
-ANSWER SCORES:
-${scoreHistory}
+TRANSCRIPT:
+${fullTranscript.slice(0, 6000)}
 
-FULL TRANSCRIPT:
-${fullTranscript}
-
-Generate a comprehensive feedback report as JSON with EXACTLY this structure:
+Generate a comprehensive feedback report as JSON:
 {
-  "overallScore": <number 0-100, scaled from avg score of ${avgScore.toFixed(1)}/5>,
+  "overallScore": <0-100, proportional to avg score of ${avgScore.toFixed(1)}/5>,
   "categoryScores": {
     "communication": <0-100>,
     "depth": <0-100>,
     "structure": <0-100>,
     "selfAwareness": <0-100>
   },
-  "strengths": ["<specific strength with example from transcript>", "<another strength>", "<third strength>"],
-  "weaknesses": ["<specific weakness with example>", "<another weakness>"],
-  "recommendations": ["<actionable recommendation>", "<another recommendation>", "<third recommendation>"],
+  "strengths": ["<specific strength referencing actual answer>", "<another>", "<third>"],
+  "weaknesses": ["<specific weakness with example>", "<another>"],
+  "recommendations": ["<actionable recommendation>", "<another>", "<third>"],
   "highlightMoments": [
-    {"type": "strong", "quote": "<exact quote from candidate>", "note": "<why this was strong>"},
-    {"type": "weak", "quote": "<exact quote from candidate>", "note": "<what could be improved>"}
+    {"type": "strong", "quote": "<exact candidate quote>", "note": "<why strong>"},
+    {"type": "weak", "quote": "<exact candidate quote>", "note": "<what to improve>"}
   ],
-  "summary": "<2-3 sentence overall assessment of the candidate's performance>"
+  "summary": "<2-3 sentence honest assessment>"
 }
 
-Be specific, reference actual things said in the interview. Be constructive and honest.`;
+Be specific. Reference what was actually said. Be constructive.`;
 
   try {
     const raw = await generateResponse(prompt);
     const jsonMatch = raw.match(/\{[\s\S]*\}/);
-    if (jsonMatch) {
-      return JSON.parse(jsonMatch[0]);
-    }
+    if (jsonMatch) return JSON.parse(jsonMatch[0]);
   } catch (e) {
     console.error('Feedback generation error:', e);
   }
 
-  // Fallback report
   const overallScore = Math.round((avgScore / 5) * 100);
   return {
     overallScore,
@@ -238,28 +197,28 @@ Be specific, reference actual things said in the interview. Be constructive and 
       structure: overallScore,
       selfAwareness: Math.max(0, overallScore - 5),
     },
-    strengths: ['Engaged throughout the interview', 'Responded to all questions'],
-    weaknesses: ['Could provide more specific examples', 'Consider deeper elaboration'],
+    strengths: ['Engaged throughout the interview', 'Responded to all questions posed'],
+    weaknesses: ['Could provide more concrete examples', 'Answers could be more structured'],
     recommendations: [
       'Practice the STAR method for behavioral questions',
-      'Prepare 2-3 concrete examples from your experience',
-      'Review technical fundamentals relevant to the role',
+      'Prepare 2-3 specific examples from past experience',
+      'Focus on quantifying impact in your answers',
     ],
     highlightMoments: [],
-    summary: `${state.candidateName} completed the ${state.interviewType} interview. The session covered ${state.questionsAsked.length} questions.`,
+    summary: `${state.candidateName} completed the ${state.interviewType} interview covering ${state.questionsAsked.length} questions.`,
   };
 }
 
-// ─── ROUTING LOGIC ───────────────────────────────────────────────────────────
-export function shouldFollowUp(score: number, followUpCount: number, totalQuestions: number): boolean {
-  // Follow up if: score is weak AND we haven't already followed up twice on this Q AND not near end
-  return score <= 2 && followUpCount < 2 && totalQuestions < 7;
-}
+// ─── CLOSING NODE ─────────────────────────────────────────────────────────────
+export async function closingNode(state: InterviewState): Promise<string> {
+  const persona = PERSONAS[state.interviewType];
+  const prompt = `You are ${persona.name}, wrapping up a ${state.interviewType} interview with ${state.candidateName}.
+The interview covered ${state.questionsAsked.length} questions.
 
-export function shouldClose(questionsAsked: number, startedAt: string): boolean {
-  const elapsed = Date.now() - new Date(startedAt).getTime();
-  const minutesElapsed = elapsed / 60000;
-  return questionsAsked >= 7 || minutesElapsed >= 28;
+Generate a warm, genuine closing. 2-3 sentences: thank them, mention their detailed feedback report is coming, wish them well.
+Sound like a real person. No bullet points. Spoken aloud.`;
+
+  return generateResponse(prompt);
 }
 
 // ─── MAIN GRAPH RUNNER ───────────────────────────────────────────────────────
@@ -288,57 +247,48 @@ export async function runInterviewTurn(
 
   // ── STAGE: INTRO ──
   if (state.stage === 'intro') {
-    // Candidate responded to intro, move to first question
-    const evaluation = await evaluateAnswerNode(newState, candidateMessage);
-    const question = await generateQuestionNode(newState);
+    // Candidate responded to opening — run combined turn to get first real question
+    const result = await combinedTurnNode(newState, candidateMessage);
+    aiResponse = result.aiResponse;
 
     const newScore: AnswerScore = {
-      question: state.conversationHistory[state.conversationHistory.length - 1]?.content || 'Opening',
+      question: state.conversationHistory.slice(-1)[0]?.content || 'Opening',
       answer: candidateMessage,
-      score: evaluation.score,
-      notes: evaluation.notes,
+      score: result.score,
+      notes: result.notes,
     };
 
     newState = {
       ...newState,
-      stage: 'questioning',
-      questionsAsked: [...state.questionsAsked, question],
+      stage: result.shouldClose ? 'closing' : 'questioning',
+      questionsAsked: [...state.questionsAsked, aiResponse],
       topicsCovered: [...state.topicsCovered, topics[0]],
       currentTopicIndex: 1,
       followUpCount: 0,
       answerScores: [...newState.answerScores, newScore],
     };
-    aiResponse = question;
-    nextStage = 'questioning';
+    nextStage = newState.stage;
   }
 
-  // ── STAGE: QUESTIONING ──
+  // ── STAGE: QUESTIONING or FOLLOW_UP ──
   else if (state.stage === 'questioning' || state.stage === 'follow_up') {
-    // Evaluate the answer
-    const evaluation = await evaluateAnswerNode(newState, candidateMessage);
-    const lastQuestion = state.questionsAsked[state.questionsAsked.length - 1] || 'Question';
+    const result = await combinedTurnNode(newState, candidateMessage);
+    aiResponse = result.aiResponse;
 
+    const lastQuestion = state.questionsAsked[state.questionsAsked.length - 1] || 'Question';
     const newScore: AnswerScore = {
       question: lastQuestion,
       answer: candidateMessage,
-      score: evaluation.score,
-      notes: evaluation.notes,
+      score: result.score,
+      notes: result.notes,
     };
 
-    newState = {
-      ...newState,
-      answerScores: [...newState.answerScores, newScore],
-    };
+    newState = { ...newState, answerScores: [...newState.answerScores, newScore] };
 
-    // Check if we should close
-    if (shouldClose(state.questionsAsked.length, state.startedAt)) {
-      aiResponse = await closingNode(newState);
+    if (result.shouldClose) {
       newState = { ...newState, stage: 'closing' };
       nextStage = 'closing';
-    }
-    // Check if we should follow up
-    else if (shouldFollowUp(evaluation.score, state.followUpCount, state.questionsAsked.length)) {
-      aiResponse = await followUpNode(newState, candidateMessage, evaluation.notes);
+    } else if (result.shouldFollowUp) {
       newState = {
         ...newState,
         stage: 'follow_up',
@@ -346,33 +296,25 @@ export async function runInterviewTurn(
         questionsAsked: [...state.questionsAsked, aiResponse],
       };
       nextStage = 'follow_up';
-    }
-    // Move to next question
-    else {
-      const nextIndex = state.currentTopicIndex < topics.length ? state.currentTopicIndex : state.currentTopicIndex - 1;
-      const nextQuestion = await generateQuestionNode({
-        ...newState,
-        currentTopicIndex: nextIndex,
-      });
+    } else {
+      const nextIndex = Math.min(state.currentTopicIndex + 1, topics.length - 1);
       newState = {
         ...newState,
         stage: 'questioning',
-        currentTopicIndex: Math.min(state.currentTopicIndex + 1, topics.length - 1),
+        currentTopicIndex: nextIndex,
         followUpCount: 0,
-        questionsAsked: [...state.questionsAsked, nextQuestion],
+        questionsAsked: [...state.questionsAsked, aiResponse],
         topicsCovered: state.currentTopicIndex < topics.length
           ? [...state.topicsCovered, topics[state.currentTopicIndex]]
           : state.topicsCovered,
       };
-      aiResponse = nextQuestion;
       nextStage = 'questioning';
     }
   }
 
   // ── STAGE: CLOSING ──
   else if (state.stage === 'closing') {
-    // Candidate said something in closing — wrap up and mark done
-    aiResponse = "Thank you so much for your time today. It was a pleasure speaking with you. Your detailed feedback report is being generated now — good luck!";
+    aiResponse = `Thank you so much for your time today, ${state.candidateName}. It was a genuine pleasure speaking with you. Your detailed feedback report is being generated now — good luck with your search!`;
     newState = { ...newState, stage: 'done' };
     nextStage = 'done';
     isComplete = true;
@@ -387,12 +329,7 @@ export async function runInterviewTurn(
     ],
   };
 
-  return {
-    aiResponse,
-    newState: finalState,
-    isComplete,
-    stage: nextStage,
-  };
+  return { aiResponse, newState: finalState, isComplete, stage: nextStage };
 }
 
 // ─── CREATE INITIAL STATE ────────────────────────────────────────────────────

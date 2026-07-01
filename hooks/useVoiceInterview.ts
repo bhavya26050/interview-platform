@@ -1,5 +1,5 @@
 'use client';
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSpeechRecognition } from './useSpeechRecognition';
 import { useSpeechSynthesis } from './useSpeechSynthesis';
 
@@ -26,6 +26,8 @@ export function useVoiceInterview(token: string): UseVoiceInterviewReturn {
   const [liveTranscript, setLiveTranscript] = useState('');
   const sessionIdRef = useRef<string | null>(null);
   const isProcessingRef = useRef(false);
+  const startListeningRef = useRef<() => void>(() => {});
+  const stopListeningRef = useRef<() => void>(() => {});
 
   const { speak, stop: stopSpeaking } = useSpeechSynthesis();
 
@@ -60,7 +62,7 @@ export function useVoiceInterview(token: string): UseVoiceInterviewReturn {
         speak(aiResponse, () => {
           isProcessingRef.current = false;
           setStatus('listening');
-          startListening();
+          startListeningRef.current();
         });
       }
     } catch (err) {
@@ -71,18 +73,17 @@ export function useVoiceInterview(token: string): UseVoiceInterviewReturn {
     }
   }, [token, speak]);
 
-  const { isListening, transcript, startListening, stopListening, supported } = useSpeechRecognition(
+  const { startListening, stopListening, supported } = useSpeechRecognition(
     (finalText) => {
-      setLiveTranscript(finalText);
-      stopListening();
+      stopListeningRef.current();
       handleCandidateResponse(finalText);
     }
   );
 
-  // Update live transcript display
-  if (transcript && status === 'listening') {
-    setLiveTranscript(transcript);
-  }
+  useEffect(() => {
+    startListeningRef.current = startListening;
+    stopListeningRef.current = stopListening;
+  }, [startListening, stopListening]);
 
   const startInterview = useCallback(async (params: { interviewType: string; jobRole: string; experienceLevel: string }) => {
     setStatus('processing');

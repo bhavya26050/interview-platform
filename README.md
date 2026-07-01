@@ -6,25 +6,15 @@ A full-stack AI mock interview platform with real-time voice conversations power
 
 ---
 
-## ⚡ Setup in 5 Commands
+## ⚡ Local Setup in 3 Commands
 
-```bash
-# 1. Clone and enter the directory
-cd interview-platform
-
-# 2. Install dependencies
+```powershell
+Copy-Item .env.local.example .env.local
 npm install
-
-# 3. Set up environment variables
-cp .env.local.example .env.local
-# Then edit .env.local with your keys (see below)
-
-# 4. Run the dev server
 npm run dev
-
-# 5. Open in Chrome (required for voice)
-# http://localhost:3000
 ```
+
+Open `http://localhost:3000` in Chrome or Edge for voice interviews.
 
 ---
 
@@ -68,10 +58,10 @@ JWT_SECRET=your-generated-secret-here
 
 | Layer | Technology | Cost |
 |-------|-----------|------|
-| Frontend | Next.js 14 + Tailwind CSS | Free |
-| Backend | Next.js API Routes | Free |
+| Frontend | Next.js 16 + Tailwind CSS | Free |
+| Backend | Next.js App Router API routes | Free |
 | Database | MongoDB Atlas M0 | Free |
-| LLM | Google Gemini 2.0 Flash | Free (~1500 req/day) |
+| LLM | Google Gemini API | Free tier |
 | STT | Browser Web Speech API | Free |
 | TTS | Browser SpeechSynthesis | Free |
 
@@ -96,6 +86,7 @@ The conversation engine maintains full context and decides whether to:
 - **Follow up** (score ≤ 2/5 → "Can you be more specific about X?")
 - **Move on** (score ≥ 3/5 → Next topic)
 - **Close** (after 7+ questions or 28+ minutes)
+
 
 ---
 

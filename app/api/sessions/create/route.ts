@@ -54,6 +54,22 @@ export async function POST(req: Request) {
     }, { status: 201 });
   } catch (error) {
     console.error('Create session error:', error);
-    return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
+
+    const message = error instanceof Error ? error.message : 'Internal server error';
+    if (message.includes('quota') || message.includes('exhausted')) {
+      return NextResponse.json(
+        { error: 'AI generation is temporarily unavailable because the Gemini quota has been exhausted. Please try again later.' },
+        { status: 503 }
+      );
+    }
+
+    if (message.includes('GEMINI_API_KEY') || message.includes('auth failed')) {
+      return NextResponse.json(
+        { error: 'AI generation is unavailable because the Gemini API key is missing or invalid.' },
+        { status: 503 }
+      );
+    }
+
+    return NextResponse.json({ error: message }, { status: 500 });
   }
 }

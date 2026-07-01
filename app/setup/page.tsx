@@ -1,5 +1,5 @@
 'use client';
-import { useState, useEffect } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 
@@ -50,18 +50,37 @@ const INTERVIEW_TYPES = [
   },
 ];
 
+function subscribeToStorage(onStoreChange: () => void) {
+  window.addEventListener('storage', onStoreChange);
+  return () => window.removeEventListener('storage', onStoreChange);
+}
+
+function getStoredUserSnapshot() {
+  if (typeof window === 'undefined') return null;
+
+  return localStorage.getItem('user');
+}
+
 export default function SetupPage() {
   const router = useRouter();
   const [selectedType, setSelectedType] = useState('');
-  const [user, setUser] = useState<{ name: string; jobRole: string; experienceLevel: string } | null>(null);
+  const userData = useSyncExternalStore(subscribeToStorage, getStoredUserSnapshot, () => null);
+  const user = useMemo(() => {
+    if (!userData) return null;
+
+    try {
+      return JSON.parse(userData) as { name: string; jobRole: string; experienceLevel: string };
+    } catch {
+      return null;
+    }
+  }, [userData]);
   const [loading, setLoading] = useState(false);
+  const [startError, setStartError] = useState('');
 
   useEffect(() => {
     const token = localStorage.getItem('token');
-    const userData = localStorage.getItem('user');
-    if (!token || !userData) { router.push('/auth/login'); return; }
-    setUser(JSON.parse(userData));
-  }, [router]);
+    if (!token || !user) { router.push('/auth/login'); }
+  }, [router, user]);
 
   const handleStart = async () => {
     if (!selectedType) return;
@@ -91,11 +110,10 @@ export default function SetupPage() {
       router.push('/interview');
     } catch (err) {
       console.error(err);
+      setStartError(err instanceof Error ? err.message : 'Failed to start interview. Please try again.');
       setLoading(false);
     }
   };
-
-  if (!user) return null;
 
   return (
     <div className="min-h-screen px-4 py-8">
@@ -112,7 +130,11 @@ export default function SetupPage() {
             <span className="font-semibold">InterviewAI</span>
           </Link>
           <div className="glass px-4 py-2 rounded-xl text-sm text-white/60">
-            Logged in as <span className="text-white font-medium">{user.name}</span>
+            {user ? (
+              <>Logged in as <span className="text-white font-medium">{user.name}</span></>
+            ) : (
+              'Loading profile...'
+            )}
           </div>
         </div>
 
@@ -120,7 +142,7 @@ export default function SetupPage() {
         <div className="text-center mb-10">
           <h1 className="text-4xl font-bold mb-3">Choose your interview type</h1>
           <p className="text-white/50 text-lg">
-            Each type has a unique AI persona and question strategy
+            {user ? 'Each type has a unique AI persona and question strategy' : 'Loading your profile...'}
           </p>
         </div>
 
@@ -163,7 +185,7 @@ export default function SetupPage() {
         </div>
 
         {/* Session info */}
-        {selectedType && (
+        {user && selectedType && (
           <div className="glass rounded-2xl p-4 mb-6 flex items-center gap-4 animate-fade-in">
             <div className="w-10 h-10 rounded-xl gradient-bg flex items-center justify-center text-lg">
               {INTERVIEW_TYPES.find(t => t.id === selectedType)?.icon}
@@ -191,11 +213,18 @@ export default function SetupPage() {
           </div>
         </div>
 
+        {/* Error */}
+        {startError && (
+          <div className="bg-red-500/10 border border-red-500/30 rounded-xl p-3 mb-4 text-red-300 text-sm">
+            ⚠️ {startError}
+          </div>
+        )}
+
         {/* Start button */}
         <button
           id="start-interview-btn"
           onClick={handleStart}
-          disabled={!selectedType || loading}
+          disabled={!user || !selectedType || loading}
           className="btn-primary w-full py-4 text-lg rounded-2xl flex items-center justify-center gap-3"
         >
           {loading ? (
