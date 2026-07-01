@@ -1,36 +1,143 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# InterviewAI — AI-Powered Mock Interview Platform
 
-## Getting Started
+A full-stack AI mock interview platform with real-time voice conversations powered by Google Gemini. The AI interviewer listens, adapts, follows up on weak answers, and generates detailed feedback reports.
 
-First, run the development server:
+**100% Free Stack** · No credit card required
+
+---
+
+## ⚡ Setup in 5 Commands
 
 ```bash
+# 1. Clone and enter the directory
+cd interview-platform
+
+# 2. Install dependencies
+npm install
+
+# 3. Set up environment variables
+cp .env.local.example .env.local
+# Then edit .env.local with your keys (see below)
+
+# 4. Run the dev server
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+
+# 5. Open in Chrome (required for voice)
+# http://localhost:3000
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+---
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+## 🔑 Environment Variables
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+Edit `.env.local` with the following values:
 
-## Learn More
+### MongoDB Atlas (Free M0 Cluster)
+1. Go to [mongodb.com/atlas](https://www.mongodb.com/atlas) → Create free account
+2. Create a **Free M0 Cluster**
+3. Add a database user (username + password)
+4. Add your IP to Network Access (or `0.0.0.0/0` for all)
+5. Get the connection string: **Connect → Drivers → Copy**
 
-To learn more about Next.js, take a look at the following resources:
+```env
+MONGODB_URI=mongodb+srv://<username>:<password>@cluster0.xxxxx.mongodb.net/interview-platform?retryWrites=true&w=majority
+```
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+### Google Gemini API Key (Free Tier)
+1. Go to [aistudio.google.com](https://aistudio.google.com)
+2. Click **Get API Key** → Create API key
+3. Copy the key
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+```env
+GEMINI_API_KEY=AIza...your-key-here
+```
 
-## Deploy on Vercel
+### JWT Secret
+Generate a random string:
+```bash
+node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+```
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+```env
+JWT_SECRET=your-generated-secret-here
+```
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+---
+
+## 🏗️ Tech Stack
+
+| Layer | Technology | Cost |
+|-------|-----------|------|
+| Frontend | Next.js 14 + Tailwind CSS | Free |
+| Backend | Next.js API Routes | Free |
+| Database | MongoDB Atlas M0 | Free |
+| LLM | Google Gemini 2.0 Flash | Free (~1500 req/day) |
+| STT | Browser Web Speech API | Free |
+| TTS | Browser SpeechSynthesis | Free |
+
+**Total: $0/month**
+
+---
+
+## 🎙️ How the Voice Interview Works
+
+```
+Candidate speaks
+    → Browser SpeechRecognition (STT, free)
+    → POST /api/sessions/[id]/turn
+    → LangGraph Engine (6 nodes)
+    → Google Gemini 2.0 Flash
+    → AI response text
+    → Browser SpeechSynthesis (TTS, free)
+    → Mic re-activates automatically
+```
+
+The conversation engine maintains full context and decides whether to:
+- **Follow up** (score ≤ 2/5 → "Can you be more specific about X?")
+- **Move on** (score ≥ 3/5 → Next topic)
+- **Close** (after 7+ questions or 28+ minutes)
+
+---
+
+## 📋 Interview Types
+
+| Type | AI Persona | Focus |
+|------|-----------|-------|
+| Behavioral | Alex | STAR method, leadership, conflict |
+| Technical | Sam | Depth, debugging, tradeoffs |
+| System Design | Jordan | Architecture, scale, bottlenecks |
+| HR / Culture | Riley | Values, motivation, judgment |
+
+---
+
+## ⚠️ Browser Requirement
+
+The voice interview requires **Google Chrome** or **Microsoft Edge**. Firefox does not support the Web Speech API. The app shows a warning if an unsupported browser is detected.
+
+---
+
+## 📁 Project Structure
+
+```
+app/
+├── api/                  # Next.js API routes
+│   ├── auth/             # signup, login
+│   ├── sessions/         # create, turn, end, list
+│   └── reports/          # feedback report
+├── auth/                 # Login & Signup pages
+├── setup/                # Interview type selection
+├── interview/            # Voice interview UI
+├── report/[id]/          # Feedback report
+└── dashboard/            # Session history
+
+lib/
+├── engine/
+│   ├── graph.ts          # LangGraph conversation engine
+│   └── types.ts          # State schemas, personas, topics
+├── mongodb.ts            # DB connection
+├── auth.ts               # JWT utilities
+└── gemini.ts             # Gemini API client
+
+models/                   # Mongoose schemas
+hooks/                    # React hooks (STT, TTS, interview loop)
+```
